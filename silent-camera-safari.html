@@ -274,10 +274,10 @@
 .radial-menu.open #radialCamera{transform:translate(-66px,-6px) scale(1)}
 .radial-menu.open #radialAudio{transform:translate(-48px,-62px) scale(1)}
 .radial-menu{position:fixed;right:0;bottom:0;z-index:90}
-.mode-toggle{width:96px!important;min-width:96px!important;padding:0 8px!important;height:36px!important;border-radius:999px!important;display:flex!important;align-items:center;justify-content:space-between;gap:6px;background:#e5e5ea!important;font-size:11px!important;font-weight:700;position:relative;overflow:hidden;color:#6e6e73!important}
-.mode-toggle::before{content:'';position:absolute;left:5px;top:5px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.22);transition:transform .18s ease}
-.mode-toggle.memo::before{transform:translateX(60px)}
-.mode-toggle span{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;width:34px;height:30px;white-space:nowrap;color:#8e8e93;transition:color .15s}
+.browser-bar .mode-toggle{flex:0 0 96px;width:96px;min-width:96px;height:36px;padding:4px;border-radius:999px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;background:#e5e5ea;font-size:11px;font-weight:700;line-height:1;position:relative;overflow:hidden;color:#6e6e73;isolation:isolate}
+.mode-toggle::before{content:'';position:absolute;left:4px;top:4px;bottom:4px;width:calc((100% - 8px)/2);border-radius:999px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.18);transition:transform .18s ease;pointer-events:none}
+.mode-toggle.memo::before{transform:translateX(100%)}
+.mode-toggle span{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;min-width:0;height:100%;white-space:nowrap;color:#8e8e93;transition:color .15s}
 .mode-toggle:not(.memo) .mode-web,.mode-toggle.memo .mode-memo{color:#0a84ff}
 .mode-toggle:not(.memo) .mode-memo,.mode-toggle.memo .mode-web{color:#8e8e93}
 
@@ -355,7 +355,7 @@ body.browser-home:not(.memo-open).cam-active .cam-shrink-float{display:block}
     <div class="login-box">
       <div class="login-logo">📓</div>
       <div class="login-brand">메모 브라우저</div>
-      <div class="login-sub">v0.4 · 촬영 품질 개선</div>
+      <div class="login-sub">v0.4.1 · 화면 정렬 개선</div>
       <input class="login-pw" id="loginPw" type="text" inputmode="numeric" placeholder="비밀번호 입력" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="app-lock-code" data-1p-ignore data-lpignore="true">
       <button class="login-btn" id="loginBtn" type="button">확인</button>
       <div class="login-err" id="loginErr"></div>
