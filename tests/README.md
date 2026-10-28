@@ -5,6 +5,10 @@ The tests use `/usr/bin/chromium`; set `CHROMIUM_PATH` to another Chromium execu
 No live accounts or external pages are used. Camera and microphone inputs use Chromium fake devices.
 
 Coverage:
+- Temporary high-resolution capture constraints restore the lightweight preview, including unsupported/stale requests.
+- Video bitrate scales with capture dimensions and an unsupported MP4 encoder falls back while retaining quality options.
+- Native photo maximum dimensions and unchanged output bytes; canvas fallback JPEG quality and intrinsic frame dimensions.
+- System-camera file inputs keep original File bytes, MIME type, and the note selected before the camera opened.
 - Existing IndexedDB v2 data upgrades to v3 without changing notes.
 - Draft autosave and committed database writes.
 - Real MediaRecorder video/audio data, intermediate chunks, finalization and interrupted-session recovery.

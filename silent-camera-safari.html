@@ -163,6 +163,7 @@
   .cap-dock.open { display:flex; }
   .cap-dock .big { width:54px; height:54px; border-radius:50%; border:none; background:var(--panel); box-shadow:0 4px 14px rgba(0,0,0,.25); display:flex; align-items:center; justify-content:center; touch-action:manipulation; }
   .zoom-btn { width:44px; height:44px; border-radius:50%; border:none; background:var(--panel); box-shadow:0 4px 14px rgba(0,0,0,.25); color:var(--text); font-size:14px; font-weight:700; touch-action:manipulation; }
+  .capture-quality { width:62px; font-size:12px; }
   .zoom-btn:active { transform:scale(.92); }
   .zoom-menu { position:absolute; right:12px; bottom:calc(134px + var(--kb,0px) + env(safe-area-inset-bottom)); display:none; flex-direction:column; align-items:center; gap:8px; z-index:32; background:rgba(0,0,0,.72); backdrop-filter:blur(10px); padding:14px 12px; border-radius:16px; width:70px; }
   .zoom-menu.open { display:flex; }
@@ -354,7 +355,7 @@ body.browser-home:not(.memo-open).cam-active .cam-shrink-float{display:block}
     <div class="login-box">
       <div class="login-logo">📓</div>
       <div class="login-brand">메모 브라우저</div>
-      <div class="login-sub">v0.3 · 안정성 개선</div>
+      <div class="login-sub">v0.4 · 촬영 품질 개선</div>
       <input class="login-pw" id="loginPw" type="text" inputmode="numeric" placeholder="비밀번호 입력" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="app-lock-code" data-1p-ignore data-lpignore="true">
       <button class="login-btn" id="loginBtn" type="button">확인</button>
       <div class="login-err" id="loginErr"></div>
@@ -421,6 +422,7 @@ body.browser-home:not(.memo-open).cam-active .cam-shrink-float{display:block}
       <video id="preview" playsinline autoplay muted></video>
     </div>
     <div class="cap-dock" id="capDock">
+      <button class="zoom-btn capture-quality" id="captureQuality" type="button" aria-label="촬영 화질 및 시스템 카메라">고화질</button>
       <button class="zoom-btn" id="zoomBtn">1×</button>
       <button class="big" id="bigPhoto"><span class="ic-tri"></span></button>
       <button class="big" id="bigRec"><span class="ic-sq"></span></button>
@@ -434,6 +436,9 @@ body.browser-home:not(.memo-open).cam-active .cam-shrink-float{display:block}
       <input type="range" id="zoomSlider" min="1" max="4" step="0.1" value="1">
       <button class="flip-item" id="zoomFlip">🤳</button>
     </div>
+
+    <input type="file" id="systemPhoto" accept="image/*" capture="environment" hidden>
+    <input type="file" id="systemVideo" accept="video/*" capture="environment" hidden>
 
     <!-- VIEWER -->
     <div class="viewer" id="viewer">
@@ -1558,6 +1563,99 @@ async function finishCaptures(){
   if(audioRec&&audioRec.state==='recording')audioRec.stop();
   await Promise.all([videoFinish,audioFinish]);
 }
+// Keep preview light. Higher resolution is requested only for a capture, then
+// the original constraints are restored; never upscale a preview to fake detail.
+let captureQuality=preferences.getItem('captureQuality')==='standard'?'standard':'high';
+function captureConstraints(kind,quality=captureQuality){
+  if(quality==='standard')return {width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30,max:30},aspectRatio:{ideal:16/9}};
+  if(kind==='photo')return {width:{ideal:4032},height:{ideal:3024},frameRate:{ideal:30,max:30},aspectRatio:{ideal:4/3}};
+  return {width:{ideal:3840},height:{ideal:2160},frameRate:{ideal:30,max:30},aspectRatio:{ideal:16/9}};
+}
+function captureAudioConstraints(){return {echoCancellation:false,noiseSuppression:false,autoGainControl:false,sampleRate:{ideal:48000},channelCount:{ideal:2}};}
+function updateCaptureQualityButton(){
+  $('captureQuality').textContent=captureQuality==='high'?'고화질':'일반';
+}
+async function configureCaptureTrack(kind,source=stream){
+  const track=source&&source.getVideoTracks()[0];
+  const original=track&&track.getConstraints?track.getConstraints():{};
+  const request=cameraRequestSeq;
+  const active=()=>stream===source&&cameraRequestSeq===request&&track&&track.readyState==='live'&&cam.classList.contains('open');
+  const restore=async()=>{if(active()&&track.applyConstraints)try{await track.applyConstraints(original);}catch(e){}};
+  if(!active()||!track.applyConstraints)return {active,restore};
+  // Keep focus/exposure and any hardware zoom already selected by the camera.
+  // Mixing ImageCapture-only advanced constraints into a resolution request is
+  // inconsistently implemented by browsers and can prevent format restoration.
+  const quality=captureConstraints(kind);
+  try{await track.applyConstraints({...original,...quality});}
+  catch(e){await restore();} // Keep the working preview if high-resolution capture is unsupported.
+  if(active())await waitForStableFrame(150);
+  return {active,restore};
+}
+function videoRecorderOptions(source){
+  const track=source.getVideoTracks()[0],st=track&&track.getSettings?track.getSettings():{};
+  const width=st.width||video.videoWidth||1920,height=st.height||video.videoHeight||1080;
+  const fps=Number.isFinite(st.frameRate)&&st.frameRate>0?st.frameRate:30;
+  const videoBitsPerSecond=Math.min(50000000,Math.max(10000000,Math.round(width*height*fps*.18)));
+  return {videoBitsPerSecond,audioBitsPerSecond:192000};
+}
+function createVideoRecorder(source){
+  const options=videoRecorderOptions(source);
+  // MP4 uses the platform's supported codec; do not force an AVC profile/level
+  // that could exclude 4K or assume WebM-H.264 is playable on every iPhone.
+  const candidates=['video/mp4','video/webm;codecs=vp8','video/webm;codecs=h264','video/webm'];
+  for(const mimeType of candidates){
+    if(!MediaRecorder.isTypeSupported(mimeType))continue;
+    try{return new MediaRecorder(source,{...options,mimeType});}catch(e){}
+  }
+  try{return new MediaRecorder(source,options);}catch(e){return new MediaRecorder(source);}
+}
+function openCaptureQualitySheet(){
+  const high=captureQuality==='high';
+  sheetHost.innerHTML='<div class="sheet"><div class="sh-title">촬영 화질</div>'+
+    '<div class="sh-item" id="qualityHigh">고화질 · 4K 우선'+(high?' ✓':'')+'<div class="sr-sub">지원 범위에서 고해상도로 촬영합니다. 파일이 커집니다.</div></div>'+
+    '<div class="sh-item" id="qualityStandard">일반 · 1080p'+(!high?' ✓':'')+'</div>'+
+    '<div class="sh-item" id="useSystemPhoto">📷 시스템 카메라로 사진 촬영</div>'+
+    '<div class="sh-item" id="useSystemVideo">🎥 시스템 카메라로 동영상 촬영</div>'+
+    '<div class="sh-title">시스템 촬영은 기기에서 제공하는 카메라 화면을 열고, 받은 파일을 재압축 없이 첨부합니다.</div></div>'+
+    '<div class="sh-cancel" id="shCancel">취소</div>';
+  sheetBg.classList.add('open');
+  const select=quality=>{
+    if(isRecording()||videoStarting||photoBusy){showToast('촬영을 마친 뒤 화질을 변경해 주세요');return;}
+    captureQuality=quality;preferences.setItem('captureQuality',quality);updateCaptureQualityButton();closeSheet();
+  };
+  $('qualityHigh').addEventListener('click',()=>select('high'));
+  $('qualityStandard').addEventListener('click',()=>select('standard'));
+  $('useSystemPhoto').addEventListener('click',()=>openSystemCapture('photo'));
+  $('useSystemVideo').addEventListener('click',()=>openSystemCapture('video'));
+  $('shCancel').addEventListener('click',closeSheet);
+}
+function openSystemCapture(kind){
+  if(isRecording()||videoStarting||audioStarting||photoBusy){showToast('현재 촬영을 마친 뒤 이용해 주세요');return;}
+  if(!current)openEditor(null);
+  const input=$(kind==='video'?'systemVideo':'systemPhoto');
+  input._captureTarget=captureDraft();
+  persistDraft(input._captureTarget).catch(reportSaveError);
+  closeSheet();closeCamera();setMemoOverlay(true);syncModeToggle();
+  input.value='';input.setAttribute('capture',facing==='user'?'user':'environment');
+  // Call directly in this tap so Safari can open the system capture UI.
+  input.click();
+}
+for(const [id,kind] of [['systemPhoto','photo'],['systemVideo','video']]){
+  const input=$(id);
+  input.addEventListener('cancel',()=>{input._captureTarget=null;});
+  input.addEventListener('change',async()=>{
+    const file=input.files&&input.files[0],target=input._captureTarget;input._captureTarget=null;
+    try{
+      if(!file||!file.size||!target)return;
+      // Keep the File itself: no canvas, format conversion, or quality reduction.
+      await attachMedia(file,kind,null,null,target);
+      if(current===target){setMemoOverlay(true);syncModeToggle();}
+      showToast('촬영 파일을 원본으로 첨부했습니다');
+    }catch(e){reportSaveError();}finally{input.value='';}
+  });
+}
+$('captureQuality').addEventListener('click',openCaptureQualitySheet);
+updateCaptureQualityButton();
 function resetAudioSessionForCapture(){
   // Before requesting the mic again, clear any 'playback' session we set for the
   // viewer, otherwise iOS can throw InvalidStateError on getUserMedia(audio).
@@ -1565,24 +1663,24 @@ function resetAudioSessionForCapture(){
   try{ if(navigator.mediaSession && navigator.mediaSession.setAudioSessionType){ navigator.mediaSession.setAudioSessionType('auto'); } }catch(e){}
 }
 async function startStream(withVideo){
-  if(isRecording())return false;
+  if(isRecording()||videoStarting||photoBusy)return false;
   const request=++cameraRequestSeq;
   if(stream)stream.getTracks().forEach(t=>t.stop());
   let acquired,vcon;
   if(withVideo){
     vcon = currentDeviceId
-      ? { deviceId:{exact:currentDeviceId}, width:{ideal:1920}, height:{ideal:1080} }
-      : { facingMode:facing, width:{ideal:1920}, height:{ideal:1080} };
+      ? { deviceId:{exact:currentDeviceId}, width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30,max:30} }
+      : { facingMode:facing, width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30,max:30} };
   }
   if(withVideo) resetAudioSessionForCapture();
   try{
-    acquired=await navigator.mediaDevices.getUserMedia(withVideo?{video:vcon,audio:true}:{audio:true});
+    acquired=await navigator.mediaDevices.getUserMedia(withVideo?{video:vcon,audio:captureAudioConstraints()}:{audio:true});
   }catch(err){
     if(request!==cameraRequestSeq)return false;
     if(withVideo){
       // deviceId exact may fail -> fall back to facingMode; also drop audio if needed
       try{
-        const fb = currentDeviceId ? {facingMode:facing,width:{ideal:1920},height:{ideal:1080}} : vcon;
+        const fb = currentDeviceId ? {facingMode:facing,width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30,max:30}} : vcon;
         currentDeviceId=null;
         acquired=await navigator.mediaDevices.getUserMedia({video:fb,audio:true});
       }catch(err2){
@@ -1612,7 +1710,7 @@ function startCameraWatchdog(){
   clearInterval(cameraWatchdog);
   let bad=0,busy=false;
   cameraWatchdog=setInterval(async()=>{
-    if(busy||!cam.classList.contains('open')||isRecording()||document.hidden)return;
+    if(busy||videoStarting||photoBusy||!cam.classList.contains('open')||isRecording()||document.hidden)return;
     const t=stream&&stream.getVideoTracks()[0];
     const healthy=t&&t.readyState==='live'&&video.videoWidth>0&&video.readyState>=2;
     bad=healthy?0:bad+1;
@@ -1733,13 +1831,16 @@ let hasTele=false, wideLens=null, teleActive=false;
    - value ~2.0  -> tele lens, no digital   (optical, if tele exists)
    - between/above -> nearest lens + CSS digital zoom for the remainder */
 async function setZoom(v){
+  if(videoStarting||photoBusy)return;
   $('zoomReadout').textContent=v.toFixed(1)+'×';
   const track=stream&&stream.getVideoTracks()[0];
   try{
     const caps=track&&track.getCapabilities?track.getCapabilities():{};
     if(caps.zoom && Number.isFinite(caps.zoom.min) && Number.isFinite(caps.zoom.max)){
       const hv=Math.max(caps.zoom.min,Math.min(caps.zoom.max,v));
-      await track.applyConstraints({advanced:[{zoom:hv}]});
+      const constraints=track.getConstraints?track.getConstraints():{};
+      const advanced=(constraints.advanced||[]).map(({zoom,...rest})=>rest).filter(c=>Object.keys(c).length);
+      await track.applyConstraints({...constraints,advanced:[...advanced,{zoom:hv}]});
       video.style.transform=''; zoomLevel=1; zoomHardware=true;
       $('zoomBadge').textContent='카메라 줌';
       return;
@@ -1773,7 +1874,7 @@ async function setZoom(v){
   }
 }
 async function ensureLens(lens){
-  if(isRecording())return;
+  if(isRecording()||videoStarting||photoBusy)return;
   if(!lens){ return; }
   if(currentDeviceId===lens.deviceId) return;
   const prev=currentDeviceId;
@@ -1798,7 +1899,7 @@ function closeCamera(){
   if(typeof setPlaybackAudioSession==='function') setPlaybackAudioSession();
 }
 async function flipCamera(){
-  if(isRecording()){showToast('녹화를 종료한 뒤 카메라를 전환해 주세요');return;}
+  if(isRecording()||videoStarting||photoBusy){showToast('촬영을 마친 뒤 카메라를 전환해 주세요');return;}
   facing=facing==='environment'?'user':'environment';
   currentDeviceId=null; zoomLevel=1;
   $('zoomSlider').value='1';
@@ -1845,45 +1946,47 @@ async function attachMedia(blob,kind,poster,duration,target=current,recordingId)
 }
 let photoBusy=false;
 async function takePhoto(){
-  if(photoBusy||!stream||!video.videoWidth)return;
+  if(photoBusy||videoStarting||audioStarting||!stream||!video.videoWidth)return;
   photoBusy=true;const target=current;
   try{await capturePhoto(target);}catch(e){showToast('사진을 저장하지 못했습니다');}finally{photoBusy=false;}
 }
 async function capturePhoto(target){
-  await waitForStableFrame(120);
-  if(!stream||!cam.classList.contains('open'))return;
-  const track=stream.getVideoTracks()[0];
-  // Do not invoke ImageCapture.takePhoto() while MediaRecorder is consuming the
-  // same iOS camera track. WebKit can reconfigure/stall the live track and leave
-  // the preview white. During recording, grab the already-live video frame instead.
+  const source=stream,track=source&&source.getVideoTracks()[0];
+  if(!track||!cam.classList.contains('open'))return;
   const recordingNow=!!(mediaRecorder&&mediaRecorder.state==='recording');
-  if(!recordingNow && typeof ImageCapture!=='undefined' && (zoomHardware||zoomLevel<=1.001)){
-    try{
-      const ic=new ImageCapture(track);
+  let blob=null,configured=null;
+  try{
+    if(!recordingNow&&typeof ImageCapture!=='undefined'&&(zoomHardware||zoomLevel<=1.001)){
+      let ic=null;try{ic=new ImageCapture(track);}catch(e){}
       let opts={};
-      try{
+      if(ic&&captureQuality==='high')try{
         const pc=await ic.getPhotoCapabilities();
-        if(pc&&pc.imageWidth&&Number.isFinite(pc.imageWidth.max))opts.imageWidth=Math.min(2560,pc.imageWidth.max);
-        if(pc&&pc.imageHeight&&Number.isFinite(pc.imageHeight.max))opts.imageHeight=Math.min(2560,pc.imageHeight.max);
+        if(pc.imageWidth&&Number.isFinite(pc.imageWidth.max))opts.imageWidth=pc.imageWidth.max;
+        if(pc.imageHeight&&Number.isFinite(pc.imageHeight.max))opts.imageHeight=pc.imageHeight.max;
       }catch(e){}
-      const blob=await ic.takePhoto(opts);
-      if(blob&&blob.size){await attachMedia(blob,'photo',null,null,target);return;}
-    }catch(e){}
-  }
-  // Reliable fallback: capture the current video frame, including software zoom crop.
-  const st=track.getSettings?track.getSettings():{};
-  const vw=st.width||video.videoWidth, vh=st.height||video.videoHeight;
-  const c=document.createElement('canvas');c.width=vw;c.height=vh;const ctx=c.getContext('2d');
-  if(!zoomHardware&&zoomLevel>1){
-    const sw=vw/zoomLevel,sh=vh/zoomLevel,sx=(vw-sw)/2,sy=(vh-sh)/2;
-    ctx.drawImage(video,sx,sy,sw,sh,0,0,vw,vh);
-  }else ctx.drawImage(video,0,0,vw,vh);
-  const b=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.9));c.width=c.height=0;
-  if(b)await attachMedia(b,'photo',null,null,target);
+      if(stream!==source||track.readyState!=='live')return;
+      if(ic)try{blob=await ic.takePhoto(opts);}catch(e){try{blob=await ic.takePhoto();}catch(ignore){}}
+    }
+    if(!blob||!blob.size){
+      if(!recordingNow){configured=await configureCaptureTrack('photo',source);if(!configured.active())return;}
+      else await waitForStableFrame(60);
+      if(stream!==source||track.readyState!=='live'||!video.videoWidth||!video.videoHeight)return;
+      // Use decoded frame dimensions, including orientation, without upscaling.
+      const vw=video.videoWidth,vh=video.videoHeight,c=document.createElement('canvas');
+      c.width=vw;c.height=vh;
+      try{
+        const ctx=c.getContext('2d');if(!ctx)throw new Error('Canvas unavailable');
+        if(!zoomHardware&&zoomLevel>1){const sw=vw/zoomLevel,sh=vh/zoomLevel;ctx.drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,vw,vh);}
+        else ctx.drawImage(video,0,0,vw,vh);
+        blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.97));
+      }finally{c.width=c.height=0;}
+    }
+  }finally{if(configured)await configured.restore();}
+  if(blob&&blob.size)await attachMedia(blob,'photo',null,null,target);
 }
 function pickMime(cs){ for(const m of cs)if(MediaRecorder.isTypeSupported(m))return m; return ''; }
 async function toggleRec(){
-  if(videoStarting)return;videoStarting=true;
+  if(videoStarting||photoBusy)return;videoStarting=true;
   try{await startOrStopVideo();}catch(e){showToast('녹화를 시작하지 못했습니다');}finally{videoStarting=false;}
 }
 async function startOrStopVideo(){
@@ -1898,31 +2001,35 @@ async function startOrStopVideo(){
   // Standalone audio recording may have released the camera stream's mic track.
   // Re-acquire a fresh mic track only when video recording actually starts.
   if(!stream.getAudioTracks().some(t=>t.readyState==='live')){
-    try{ resetAudioSessionForCapture(); const ms=await navigator.mediaDevices.getUserMedia({audio:true}); if(stream!==source||current!==target){ms.getTracks().forEach(t=>t.stop());return;}const mt=ms.getAudioTracks()[0];if(mt)source.addTrack(mt);for(const t of ms.getTracks())if(t!==mt)t.stop(); }
+    try{ resetAudioSessionForCapture(); const ms=await navigator.mediaDevices.getUserMedia({audio:captureAudioConstraints()}); if(stream!==source||current!==target){ms.getTracks().forEach(t=>t.stop());return;}const mt=ms.getAudioTracks()[0];if(mt)source.addTrack(mt);for(const t of ms.getTracks())if(t!==mt)t.stop(); }
     catch(e){ showToast('마이크를 사용할 수 없어 영상만 녹화합니다.'); }
     if(stream!==source||current!==target||!cam.classList.contains('open'))return;
   }
-  let poster=null;
-  const pc=document.createElement('canvas'); pc.width=320; pc.height=Math.max(1,Math.round(320*video.videoHeight/video.videoWidth)); pc.getContext('2d').drawImage(video,0,0,pc.width,pc.height); pc.toBlob(b=>{poster=b;pc.width=pc.height=0;},'image/jpeg',.7);
-  // iOS Safari's MediaRecorder often reports mp4 as supported but produces
-  // black/empty video. Prefer webm (h264/vp8) first; fall back to mp4 last.
-  const mime=pickMime(['video/webm;codecs=h264','video/webm;codecs=vp8','video/webm','video/mp4']);
+  const configured=await configureCaptureTrack('video',source);
+  let recorder=null,handedOff=false,finish=null;
   try{
-    mediaRecorder=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);
-  }catch(e){ mediaRecorder=new MediaRecorder(stream); }
-  const recorder=mediaRecorder;let finish;
-  const capture=await beginCapture(recorder,target,'video',poster);
-  videoFinish=new Promise(resolve=>{finish=resolve;});
-  recorder.ondataavailable=e=>capture.append(e.data);
-  recorder.onerror=()=>{showToast('녹화가 중단되었습니다');if(recorder.state!=='inactive')recorder.stop();};
-  recorder.onstop=async()=>{
-    const duration=(Date.now()-recStart)/1000;stopRecUI();
-    try{await capture.finish(duration,poster);}
-    catch(e){reportSaveError();}
-    finally{if(mediaRecorder===recorder)mediaRecorder=null;finish();}
-  };
-  if(stream!==source||current!==target){mediaRecorder=null;finish();return;}
-  try{recorder.start(1000);startRecUI();}catch(e){finish();mediaRecorder=null;throw e;}
+    if(!configured.active()||current!==target)return;
+    let poster=null;
+    const pc=document.createElement('canvas');pc.width=320;pc.height=Math.max(1,Math.round(320*video.videoHeight/video.videoWidth));
+    try{pc.getContext('2d').drawImage(video,0,0,pc.width,pc.height);poster=await new Promise(resolve=>pc.toBlob(resolve,'image/jpeg',.7));}
+    finally{pc.width=pc.height=0;}
+    if(!configured.active()||current!==target)return;
+    recorder=createVideoRecorder(source);mediaRecorder=recorder;
+    const capture=await beginCapture(recorder,target,'video',poster);
+    videoFinish=new Promise(resolve=>{finish=resolve;});
+    recorder.ondataavailable=e=>capture.append(e.data);
+    recorder.onerror=()=>{showToast('녹화가 중단되었습니다');if(recorder.state!=='inactive')recorder.stop();};
+    recorder.onstop=async()=>{
+      const duration=(Date.now()-recStart)/1000;stopRecUI();
+      try{await capture.finish(duration,poster);}
+      catch(e){reportSaveError();}
+      finally{await configured.restore();if(mediaRecorder===recorder)mediaRecorder=null;finish();}
+    };
+    if(!configured.active()||current!==target)return;
+    recorder.start(1000);startRecUI();handedOff=true;
+  }finally{
+    if(!handedOff){await configured.restore();if(mediaRecorder===recorder)mediaRecorder=null;if(finish)finish();}
+  }
 
 }
 /* Re-evaluate camera geometry after iPhone rotation without tearing down an active recording. */
@@ -1988,7 +2095,7 @@ bindTap($('capPhoto'), ()=>{ if(cam.classList.contains('open')) closeCamera(); e
 /* audio */
 let audioRec=null,pendingVideoStart=false;
 async function startAudio(){
-  if(audioStarting||videoStarting||isRecording())return;
+  if(audioStarting||videoStarting||photoBusy||isRecording())return;
   audioStarting=true;const request=++audioStartSeq;
   if(!current)openEditor(null);const target=current;let source;
   try{
